@@ -1,44 +1,151 @@
 # Object Tracking Using Boundary Shapes with Reference Models and Centroid Analysis
 
-A simple classical computer-vision tracker that follows one moving object in a video using color segmentation, contour shape matching, and centroid continuity.
+A simple and reliable classical computer-vision project for tracking one moving object in video using boundary shape features and centroid continuity.
 
-## Module overview
+## 1. Objective
+
+Track one moving target object in a video by combining:
+- HSV color segmentation
+- Contour shape comparison against a reference model
+- Centroid distance tracking across frames
+
+No deep learning is used.
+
+## 2. Project Structure
+
+```text
+object-tracking/
+├── data/
+│   ├── input/
+│   ├── reference/
+│   └── output/
+├── src/
+│   ├── main.py
+│   ├── segmentation.py
+│   ├── shape_analysis.py
+│   ├── reference_model.py
+│   ├── tracker.py
+│   └── visualization.py
+├── models/
+│   └── reference_model.json
+├── CODE_EXPLANATION.md
+├── requirements.txt
+└── README.md
+```
+
+## 3. Input
+
+Required input:
+- One video file path passed with `--input`
+
+Recommended:
+- Simple background
+- One object with a distinct color
+
+Example input path:
+- `data/input/input.mp4`
+
+## 4. Output
+
+Generated files:
+- `data/output/tracked_output.mp4`
+- `data/output/tracking_results.csv`
+
+Video overlay includes:
+- Target contour
+- Bounding box
+- Centroid point and coordinates
+- Object ID
+- Tracking status
+- Direction
+- Shape similarity score
+- Trajectory path
+
+CSV columns:
+- frame
+- centroid_x
+- centroid_y
+- area
+- perimeter
+- aspect_ratio
+- circularity
+- shape_score
+- direction
+- status
+
+## 5. Processing Pipeline
+
+```text
+Input Video
+  -> Read Frames
+  -> HSV Color Segmentation
+  -> Binary Mask
+  -> Morphological Cleanup
+  -> Find Contours
+  -> Filter Contours by Area
+  -> Extract Shape Features
+  -> Compare with Reference Model
+  -> Calculate Centroid
+  -> Track Using Centroid Distance
+  -> Draw Result
+  -> Output Video + CSV
+```
+
+## 6. Module Overview
 
 - `src/segmentation.py`
-  - Converts frames to HSV.
-  - Creates a binary mask with configurable thresholds.
-  - Cleans the mask with morphological operations.
-  - Extracts and area-filters candidate contours.
+  - HSV thresholding
+  - Morphological cleanup
+  - Contour extraction and area filtering
 
 - `src/shape_analysis.py`
-  - Computes contour features: area, perimeter, aspect ratio, circularity.
-  - Computes centroid using image moments.
-  - Compares contour shape against reference with `cv2.matchShapes()`.
+  - Feature extraction: area, perimeter, aspect ratio, circularity
+  - Centroid computation from moments
+  - Shape comparison using `cv2.matchShapes`
 
 - `src/reference_model.py`
-  - Builds a reference model from a selected contour.
-  - Stores model data to JSON (`models/reference_model.json`).
-  - Loads the model back for future runs.
+  - Build, save, and load reference model JSON
+  - Stores contour points and numeric reference features
 
 - `src/tracker.py`
-  - Selects the best candidate each frame using shape score, feature similarity, and centroid distance.
-  - Handles lost-object states safely.
-  - Maintains trajectory and direction output.
+  - Scores candidate contours each frame
+  - Chooses best object using shape, feature, and centroid continuity
+  - Maintains status, direction, and trajectory
 
 - `src/visualization.py`
-  - Draws contour, bounding box, centroid, object ID, status, direction, shape score, and trajectory.
+  - Draws all tracking overlays on output frames
 
 - `src/main.py`
-  - Runs the full pipeline end-to-end.
-  - Writes `data/output/tracked_output.mp4` and `data/output/tracking_results.csv`.
+  - Orchestrates complete pipeline
+  - Writes output MP4 and CSV
 
-## Processing pipeline
+## 7. Reference Model
 
-Input Video -> Read Frames -> HSV Color Segmentation -> Binary Mask -> Morphological Cleanup -> Find Contours -> Filter Contours by Area -> Extract Shape Features -> Compare with Reference Model -> Calculate Centroid -> Track Using Centroid Distance -> Draw Result -> Output Video
+Reference model file:
+- `models/reference_model.json`
 
-## Setup
+Contains:
+- area
+- perimeter
+- aspect_ratio
+- circularity
+- contour
 
-From the project root (`object-tracking/`):
+If the file is missing or invalid, the project builds a new model from the first valid contour found.
+
+## 8. Configuration Parameters
+
+Common run-time flags:
+- `--hsv-lower` and `--hsv-upper` for color range
+- `--min-area` and `--max-area` for contour size filtering
+- `--max-shape-score` for shape matching strictness
+- `--max-centroid-distance` for frame-to-frame continuity
+
+Tune these to tell the tracker which object to follow.
+
+## 9. Setup
+
+From project root:
 
 ```bash
 python -m venv .venv
@@ -46,7 +153,9 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Run
+## 10. How To Run
+
+Basic run:
 
 ```bash
 python src/main.py \
@@ -56,15 +165,45 @@ python src/main.py \
   --reference-model models/reference_model.json
 ```
 
-## Important notes
+Example with custom thresholds:
 
-- Start with a simple scene and one target object.
-- Tune `--hsv-lower`, `--hsv-upper`, `--min-area`, and `--max-area` for your object color and size.
-- If `models/reference_model.json` does not exist, the first valid contour is used to build it automatically.
-- Lost tracking is reported with `status=lost` in the CSV.
+```bash
+python src/main.py \
+  --input data/input/input.mp4 \
+  --hsv-lower 35,60,60 \
+  --hsv-upper 85,255,255 \
+  --min-area 500 \
+  --max-area 50000 \
+  --max-shape-score 0.2 \
+  --max-centroid-distance 80
+```
 
-## CSV format
+## 11. Safety and Edge Cases
 
-The generated CSV contains:
+Handled in code:
+- Missing input video path
+- Unopenable video stream
+- Zero-area moment contours (skipped safely)
+- Lost object frames (`status=lost`)
+- Invalid placeholder reference model (auto-rebuild)
 
-`frame, centroid_x, centroid_y, area, perimeter, aspect_ratio, circularity, shape_score, direction, status`
+## 12. Quick Troubleshooting
+
+- If object is not detected:
+  - Expand HSV range
+  - Lower `--min-area`
+  - Check object color contrast
+
+- If wrong object is tracked:
+  - Tighten HSV range
+  - Reduce `--max-shape-score`
+  - Reduce `--max-centroid-distance`
+
+- If output files are empty:
+  - Verify input path and file format
+  - Confirm video opens in OpenCV
+
+## 13. Extra Documentation
+
+For easy explanation of each source file, see:
+- `CODE_EXPLANATION.md`

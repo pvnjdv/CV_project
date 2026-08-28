@@ -1,0 +1,29 @@
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE and OS artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Runtime outputs
+data/output/*.mp4
+data/output/*.csv
+
+# Optional: ignore large raw videos in input/reference folders
+# Uncomment if you do not want to commit sample videos
+# data/input/*.mp4
+# data/input/*.avi
+# data/reference/*.mp4
+# data/reference/*.avi
