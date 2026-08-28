@@ -78,7 +78,12 @@ def initialize_reference_if_needed(
 ) -> Optional[Dict[str, Any]]:
     model_file = Path(model_path)
     if model_file.exists():
-        return load_reference_model(model_path)
+        try:
+            model = load_reference_model(model_path)
+            if "contour" in model:
+                return model
+        except (KeyError, ValueError, TypeError):
+            pass
 
     if not contours:
         return None
