@@ -202,8 +202,3 @@ Handled in code:
 - If output files are empty:
   - Verify input path and file format
   - Confirm video opens in OpenCV
-
-## 13. Extra Documentation
-
-For easy explanation of each source file, see:
-- `CODE_EXPLANATION.md`
