@@ -1,9 +1,10 @@
 import argparse
 import csv
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import cv2
+import numpy as np
 
 from reference_model import build_reference_model, load_reference_model, save_reference_model
 from segmentation import (
@@ -12,9 +13,14 @@ from segmentation import (
     find_candidate_contours,
     segment_by_hsv,
 )
+from shape_analysis import extract_shape_features
 from tracker import CentroidShapeTracker, TrackerConfig
 from visualization import draw_tracking_overlay
 
+
+# ──────────────────────────────────────────────
+# Argument parsing helpers
+# ──────────────────────────────────────────────
 
 def parse_hsv(value: str) -> Tuple[int, int, int]:
     parts = value.split(",")
@@ -73,6 +79,10 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# ──────────────────────────────────────────────
+# Reference model helpers
+# ──────────────────────────────────────────────
+
 def initialize_reference_if_needed(
     model_path: str, contours: list
 ) -> Optional[Dict[str, Any]]:
@@ -95,19 +105,33 @@ def initialize_reference_if_needed(
     return model
 
 
+# ──────────────────────────────────────────────
+# CSV helpers
+# ──────────────────────────────────────────────
+
+CSV_HEADER = [
+    "frame",
+    "centroid_x",
+    "centroid_y",
+    "area",
+    "perimeter",
+    "aspect_ratio",
+    "circularity",
+    "extent",
+    "convexity_ratio",
+    "shape_score",
+    "direction",
+    "status",
+]
+
+
 def result_to_csv_row(frame_index: int, result: Dict[str, Any]) -> list:
     features = result.get("features")
     centroid = result.get("centroid")
 
     if centroid is None or features is None:
         return [
-            frame_index,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
+            frame_index, "", "", "", "", "", "", "", "",
             "",
             result.get("direction", "stationary"),
             result.get("status", "lost"),
@@ -121,11 +145,136 @@ def result_to_csv_row(frame_index: int, result: Dict[str, Any]) -> list:
         f"{features['perimeter']:.3f}",
         f"{features['aspect_ratio']:.5f}",
         f"{features['circularity']:.5f}",
+        f"{features.get('extent', 0.0):.5f}",
+        f"{features.get('convexity_ratio', 1.0):.5f}",
         f"{result.get('shape_score', 0.0):.6f}",
         result.get("direction", "stationary"),
         result.get("status", "tracked"),
     ]
 
+
+# ──────────────────────────────────────────────
+# Core processing engine (reusable by CLI + Streamlit)
+# ──────────────────────────────────────────────
+
+def process_video(
+    input_path: str,
+    output_video_path: str,
+    output_csv_path: str,
+    reference_model_path: str,
+    seg_config: SegmentationConfig,
+    tracker_config: TrackerConfig,
+    min_area: float,
+    max_area: float,
+    progress_callback: Optional[Callable[[int, int, np.ndarray, Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
+    """
+    Run the full tracking pipeline.
+
+    Args:
+        progress_callback: Optional callable invoked per-frame with
+                           (frame_idx, total_frames, overlay_frame, result_dict).
+                           Used by the Streamlit app to show a live progress bar.
+
+    Returns:
+        A summary dict with keys: frames_processed, frames_tracked, output_video, output_csv.
+    """
+    in_path = Path(input_path)
+    if not in_path.exists():
+        raise FileNotFoundError(f"Input video not found: {in_path}")
+
+    out_vid = Path(output_video_path)
+    out_csv = Path(output_csv_path)
+    out_vid.parent.mkdir(parents=True, exist_ok=True)
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+
+    cap = cv2.VideoCapture(str(in_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open input video: {in_path}")
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if fps <= 0:
+        fps = 30.0
+
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    writer = cv2.VideoWriter(
+        str(out_vid),
+        cv2.VideoWriter_fourcc(*"mp4v"),
+        fps,
+        (width, height),
+    )
+
+    tracker: Optional[CentroidShapeTracker] = None
+    frames_tracked = 0
+
+    with out_csv.open("w", newline="", encoding="utf-8") as csv_file:
+        csv_writer = csv.writer(csv_file)
+        csv_writer.writerow(CSV_HEADER)
+
+        frame_idx = 0
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+
+            mask = segment_by_hsv(frame, seg_config)
+            contours = find_candidate_contours(mask)
+            contours = filter_contours_by_area(contours, min_area, max_area)
+
+            if tracker is None:
+                reference = initialize_reference_if_needed(reference_model_path, contours)
+                if reference is not None:
+                    tracker = CentroidShapeTracker(reference, tracker_config)
+
+            if tracker is None:
+                result: Dict[str, Any] = {
+                    "frame": frame_idx,
+                    "object_id": 1,
+                    "status": "initializing",
+                    "centroid": None,
+                    "contour": None,
+                    "features": None,
+                    "shape_score": None,
+                    "direction": "stationary",
+                    "trajectory": [],
+                    # Pipeline stages for Streamlit
+                    "mask": mask,
+                    "raw_frame": frame,
+                }
+            else:
+                result = tracker.update(contours, frame_idx)
+                result["mask"] = mask
+                result["raw_frame"] = frame
+
+            if result.get("status") == "tracked":
+                frames_tracked += 1
+
+            overlay = draw_tracking_overlay(frame, result)
+            writer.write(overlay)
+            csv_writer.writerow(result_to_csv_row(frame_idx, result))
+
+            if progress_callback is not None:
+                progress_callback(frame_idx, total_frames, overlay, result)
+
+            frame_idx += 1
+
+    cap.release()
+    writer.release()
+
+    return {
+        "frames_processed": frame_idx,
+        "frames_tracked": frames_tracked,
+        "output_video": str(out_vid),
+        "output_csv": str(out_csv),
+    }
+
+
+# ──────────────────────────────────────────────
+# CLI entry point
+# ──────────────────────────────────────────────
 
 def main() -> None:
     args = parse_args()
@@ -144,93 +293,21 @@ def main() -> None:
         max_centroid_distance=max(1.0, args.max_centroid_distance),
     )
 
-    input_path = Path(args.input)
-    if not input_path.exists():
-        raise FileNotFoundError(f"Input video not found: {input_path}")
-
-    output_video_path = Path(args.output_video)
-    output_csv_path = Path(args.output_csv)
-    output_video_path.parent.mkdir(parents=True, exist_ok=True)
-    output_csv_path.parent.mkdir(parents=True, exist_ok=True)
-
-    cap = cv2.VideoCapture(str(input_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"Cannot open input video: {input_path}")
-
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    if fps <= 0:
-        fps = 30.0
-
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-
-    writer = cv2.VideoWriter(
-        str(output_video_path),
-        cv2.VideoWriter_fourcc(*"mp4v"),
-        fps,
-        (width, height),
+    summary = process_video(
+        input_path=args.input,
+        output_video_path=args.output_video,
+        output_csv_path=args.output_csv,
+        reference_model_path=args.reference_model,
+        seg_config=seg_config,
+        tracker_config=tracker_config,
+        min_area=args.min_area,
+        max_area=args.max_area,
     )
 
-    tracker: Optional[CentroidShapeTracker] = None
-
-    with output_csv_path.open("w", newline="", encoding="utf-8") as csv_file:
-        csv_writer = csv.writer(csv_file)
-        csv_writer.writerow(
-            [
-                "frame",
-                "centroid_x",
-                "centroid_y",
-                "area",
-                "perimeter",
-                "aspect_ratio",
-                "circularity",
-                "shape_score",
-                "direction",
-                "status",
-            ]
-        )
-
-        frame_idx = 0
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-
-            mask = segment_by_hsv(frame, seg_config)
-            contours = find_candidate_contours(mask)
-            contours = filter_contours_by_area(contours, args.min_area, args.max_area)
-
-            if tracker is None:
-                reference = initialize_reference_if_needed(args.reference_model, contours)
-                if reference is not None:
-                    tracker = CentroidShapeTracker(reference, tracker_config)
-
-            if tracker is None:
-                result = {
-                    "frame": frame_idx,
-                    "object_id": 1,
-                    "status": "initializing",
-                    "centroid": None,
-                    "contour": None,
-                    "features": None,
-                    "shape_score": None,
-                    "direction": "stationary",
-                    "trajectory": [],
-                }
-            else:
-                result = tracker.update(contours, frame_idx)
-
-            overlay = draw_tracking_overlay(frame, result)
-            writer.write(overlay)
-            csv_writer.writerow(result_to_csv_row(frame_idx, result))
-
-            frame_idx += 1
-
-    cap.release()
-    writer.release()
-
-    print(f"Tracked video saved to: {output_video_path}")
-    print(f"CSV results saved to: {output_csv_path}")
+    print(f"Tracked video saved to: {summary['output_video']}")
+    print(f"CSV results saved to:   {summary['output_csv']}")
+    print(f"Frames processed: {summary['frames_processed']}")
+    print(f"Frames tracked:   {summary['frames_tracked']}")
     print(f"Reference model path: {args.reference_model}")
 
 
