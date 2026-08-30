@@ -1,6 +1,6 @@
 """
-app.py — Object Tracking Using Boundary and Centroid Analysis
-A clean, interactive interface for evaluating classical CV tracking pipelines.
+app.py — Universal Object Tracking System via Boundary and Centroid Analysis.
+A clean, interactive interface for tracking objects in arbitrary video sources.
 """
 
 import sys
@@ -29,7 +29,7 @@ from analytics import (
     summary_stats,
 )
 from main import process_video
-from segmentation import SegmentationConfig
+from segmentation import COLOR_PRESETS, SegmentationConfig
 from tracker import TrackerConfig
 
 
@@ -37,12 +37,11 @@ from tracker import TrackerConfig
 # Streamlit Application Configuration
 # ─────────────────────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="Object Tracking System",
+    page_title="Universal Object Tracker",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# Subtle styling adjustments for clean typography and borders
 st.markdown(
     """
     <style>
@@ -87,22 +86,21 @@ if "all_raw" not in st.session_state:
 if "all_results" not in st.session_state:
     st.session_state.all_results = []
 
-# Check if default sample video exists
 DEFAULT_SAMPLE_PATH = Path(__file__).parent / "data" / "input" / "input.mp4"
-DEFAULT_REF_MODEL = Path(__file__).parent / "models" / "reference_model.json"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Sidebar — Input & Hyperparameters
+# Sidebar — Input & Pipeline Configuration
 # ─────────────────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.markdown("### Control Panel")
-    st.caption("Configure pipeline parameters and video source.")
+    st.caption("Configure tracking mode and video source.")
 
+    # 1. Video Source
     st.markdown("#### Video Source")
     video_source = st.radio(
-        "Select Input",
-        options=["Bundled Sample (input.mp4)", "Upload Video File"],
+        "Input Mode",
+        options=["Bundled Sample (input.mp4)", "Upload Any Video"],
         label_visibility="collapsed",
     )
 
@@ -116,7 +114,7 @@ with st.sidebar:
     else:
         uploaded_file = st.file_uploader(
             "Upload Video",
-            type=["mp4", "avi", "mov", "mkv"],
+            type=["mp4", "avi", "mov", "mkv", "webm"],
             label_visibility="collapsed",
         )
         if uploaded_file is not None:
@@ -126,41 +124,64 @@ with st.sidebar:
             input_file_path = tmp_upload.name
 
     st.markdown("---")
-    st.markdown("#### Color Segmentation (HSV)")
 
-    c_h1, c_h2 = st.columns(2)
-    with c_h1:
-        h_low = st.slider("Hue Min", 0, 179, 35)
-        h_high = st.slider("Hue Max", 0, 179, 85)
-    with c_h2:
-        s_low = st.slider("Sat Min", 0, 255, 60)
-        v_low = st.slider("Val Min", 0, 255, 60)
-
-    hsv_lower = (h_low, s_low, v_low)
-    hsv_upper = (h_high, 255, 255)
-
-    # Color preview indicator
-    mid_h = (h_low + h_high) // 2
-    rgb_preview = cv2.cvtColor(np.array([[[mid_h, 200, 220]]], dtype=np.uint8), cv2.COLOR_HSV2RGB)[0][0]
-    hex_color = f"#{rgb_preview[0]:02x}{rgb_preview[1]:02x}{rgb_preview[2]:02x}"
-    st.markdown(
-        f"<div style='background-color:{hex_color}; height:6px; border-radius:3px; margin:2px 0 12px 0;'></div>",
-        unsafe_allow_html=True,
+    # 2. Segmentation Strategy
+    st.markdown("#### Detection Method")
+    seg_mode = st.radio(
+        "Method",
+        options=["Motion Detection (MOG2)", "Color Segmentation (HSV)"],
+        help="Motion mode tracks any moving object regardless of color. Color mode tracks a specific hue.",
     )
 
-    st.markdown("#### Boundary & Area Filtering")
-    min_area = st.slider("Min Contour Area (px²)", 50, 2000, 500, step=25)
-    max_area = st.slider("Max Contour Area (px²)", 5000, 100000, 50000, step=1000)
+    hsv_lower = (35, 60, 60)
+    hsv_upper = (85, 255, 255)
 
-    st.markdown("#### Spatial & Tracking Constraints")
-    max_shape_score = st.slider("Max Shape Disparity", 0.05, 1.0, 0.20, step=0.01)
-    max_centroid_dist = st.slider("Max Frame Displacement (px)", 10, 200, 80, step=5)
+    if seg_mode == "Color Segmentation (HSV)":
+        preset_choice = st.selectbox(
+            "Color Preset",
+            options=list(COLOR_PRESETS.keys()) + ["Custom HSV"],
+            index=0,
+        )
 
-    with st.expander("Morphological Operations"):
+        if preset_choice != "Custom HSV":
+            default_low, default_high = COLOR_PRESETS[preset_choice]
+            hsv_lower = default_low
+            hsv_upper = default_high
+            st.caption(f"Range: H({default_low[0]}..{default_high[0]}), S({default_low[1]}..{default_high[1]}), V({default_low[2]}..{default_high[2]})")
+        else:
+            c_h1, c_h2 = st.columns(2)
+            with c_h1:
+                h_low = st.slider("Hue Min", 0, 179, 35)
+                h_high = st.slider("Hue Max", 0, 179, 85)
+            with c_h2:
+                s_low = st.slider("Sat Min", 0, 255, 60)
+                v_low = st.slider("Val Min", 0, 255, 60)
+            hsv_lower = (h_low, s_low, v_low)
+            hsv_upper = (h_high, 255, 255)
+
+        # Color indicator
+        mid_h = (hsv_lower[0] + hsv_upper[0]) // 2
+        rgb_preview = cv2.cvtColor(np.array([[[mid_h, 200, 220]]], dtype=np.uint8), cv2.COLOR_HSV2RGB)[0][0]
+        hex_color = f"#{rgb_preview[0]:02x}{rgb_preview[1]:02x}{rgb_preview[2]:02x}"
+        st.markdown(
+            f"<div style='background-color:{hex_color}; height:6px; border-radius:3px; margin:2px 0 12px 0;'></div>",
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("#### Contour & Spatial Bounds")
+    min_area = st.slider("Min Area (px²)", 20, 2000, 100, step=20, help="Lower value detects smaller/distant objects.")
+    max_area = st.slider("Max Area (px²)", 5000, 150000, 60000, step=2000)
+
+    st.markdown("#### Tracking Constraints")
+    max_shape_score = st.slider("Max Shape Disparity", 0.10, 1.50, 0.50, step=0.05, help="Higher tolerance allows tracking deformable or turning objects.")
+    max_centroid_dist = st.slider("Max Displacement (px)", 20, 300, 120, step=10, help="Max distance the centroid can travel per frame.")
+
+    with st.expander("Advanced Settings"):
         blur_kernel = st.slider("Gaussian Blur Size", 3, 15, 5, step=2)
         morph_kernel = st.slider("Morphology Kernel Size", 3, 15, 5, step=2)
         open_iters = st.slider("Opening Iterations", 0, 4, 1)
         close_iters = st.slider("Closing Iterations", 0, 4, 2)
+        history_len = st.slider("MOG2 History Length", 100, 1000, 500, step=50)
 
     st.markdown("---")
     run_button = st.button(
@@ -175,7 +196,7 @@ with st.sidebar:
 # Header
 # ─────────────────────────────────────────────────────────────────────────────
 st.title("Object Tracking via Boundary and Centroid Analysis")
-st.caption("Classical Computer Vision: HSV Segmentation, Contour Moments, Hu Shape Invariants, and Centroid Trajectory Estimation")
+st.caption("Universal Classical CV: MOG2 Motion Subtraction, HSV Segmentation, Contour Moments, and Kinematic Centroid Tracking")
 st.markdown("---")
 
 
@@ -187,9 +208,13 @@ if run_button and input_file_path:
     out_vid_path = Path(tmp_dir) / "tracked_output.mp4"
     out_csv_path = Path(tmp_dir) / "tracking_results.csv"
 
+    mode_str = "motion" if "Motion" in seg_mode else "color"
+
     seg_cfg = SegmentationConfig(
+        mode=mode_str,
         hsv_lower=hsv_lower,
         hsv_upper=hsv_upper,
+        history=history_len,
         blur_kernel=max(3, blur_kernel | 1),
         morph_kernel=max(1, morph_kernel),
         open_iterations=max(0, open_iters),
@@ -225,7 +250,7 @@ if run_button and input_file_path:
             input_path=input_file_path,
             output_video_path=str(out_vid_path),
             output_csv_path=str(out_csv_path),
-            reference_model_path=str(DEFAULT_REF_MODEL),
+            reference_model_path=None,  # Auto-generate dynamically for this video
             seg_config=seg_cfg,
             tracker_config=trk_cfg,
             min_area=float(min_area),
@@ -267,7 +292,7 @@ tab_results, tab_stages, tab_analytics, tab_dataset, tab_documentation = st.tabs
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_results:
     if not st.session_state.tracking_done:
-        st.info("Select a video source in the sidebar and click **Execute Tracking** to view output.")
+        st.info("Select a video source or upload any video in the sidebar and click **Execute Tracking**.")
     else:
         df = load_tracking_csv(st.session_state.output_csv_path)
         stats = summary_stats(df)
@@ -296,7 +321,6 @@ with tab_results:
                 label_visibility="collapsed",
             )
 
-            # Metadata bar for the selected frame
             cur_res = results[frame_idx] if frame_idx < len(results) else {}
             cx, cy = cur_res.get("centroid") or ("—", "—")
             status = cur_res.get("status", "unknown").upper()
@@ -308,7 +332,7 @@ with tab_results:
                 f"Status: **{status}** &nbsp;|&nbsp; "
                 f"Centroid: **({cx}, {cy})** &nbsp;|&nbsp; "
                 f"Vector: **{direction}** &nbsp;|&nbsp; "
-                f"Shape Error: **{shape_score}**"
+                f"Shape Disparity: **{shape_score}**"
             )
 
             col_left, col_right = st.columns(2)
@@ -346,14 +370,14 @@ with tab_results:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Tab 2: Pipeline Stages (Visual Decomposition)
+# Tab 2: Pipeline Stages
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_stages:
     if not st.session_state.tracking_done:
         st.info("Execute tracking first to examine intermediate processing stages.")
     else:
         st.markdown("#### Algorithmic Step-by-Step Decomposition")
-        st.caption("Inspect the mathematical transformations applied to each frame from raw image to localized centroid.")
+        st.caption("Inspect the visual representation of each pipeline transformation for any selected frame.")
 
         frames = st.session_state.all_frames
         masks = st.session_state.all_masks
@@ -372,11 +396,9 @@ with tab_stages:
             mask = masks[stage_frame_idx]
             final_overlay = frames[stage_frame_idx]
 
-            # Reconstruct intermediate steps for the current frame
             blurred = cv2.GaussianBlur(raw, (5, 5), 0)
             mask_color = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
 
-            # Contours and centroid visualization
             contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             contour_canvas = raw.copy()
             cv2.drawContours(contour_canvas, contours, -1, (0, 255, 0), 2)
@@ -387,24 +409,23 @@ with tab_stages:
                     cy = int(M["m01"] / M["m00"])
                     cv2.circle(contour_canvas, (cx, cy), 4, (0, 0, 255), -1)
 
-            # Display in clean columns
             p1, p2, p3, p4 = st.columns(4)
             with p1:
                 st.markdown("<p class='stage-caption'>1. Gaussian Smoothing</p>", unsafe_allow_html=True)
                 st.image(cv2.cvtColor(blurred, cv2.COLOR_BGR2RGB), use_container_width=True)
-                st.caption("Reduces high-frequency sensor noise.")
+                st.caption("Noise reduction.")
             with p2:
-                st.markdown("<p class='stage-caption'>2. HSV Color Segmentation</p>", unsafe_allow_html=True)
+                st.markdown("<p class='stage-caption'>2. Segmentation Binary Mask</p>", unsafe_allow_html=True)
                 st.image(mask_color, use_container_width=True)
-                st.caption("Binary thresholding within HSV bounds.")
+                st.caption("MOG2 motion or HSV threshold.")
             with p3:
-                st.markdown("<p class='stage-caption'>3. Boundary & Centroid Extraction</p>", unsafe_allow_html=True)
+                st.markdown("<p class='stage-caption'>3. Contours & Centroids</p>", unsafe_allow_html=True)
                 st.image(cv2.cvtColor(contour_canvas, cv2.COLOR_BGR2RGB), use_container_width=True)
-                st.caption("Contour tracing and moment calculation.")
+                st.caption("Moment-based centroids.")
             with p4:
-                st.markdown("<p class='stage-caption'>4. Spatial Matching & Overlay</p>", unsafe_allow_html=True)
+                st.markdown("<p class='stage-caption'>4. Tracked HUD Output</p>", unsafe_allow_html=True)
                 st.image(cv2.cvtColor(final_overlay, cv2.COLOR_BGR2RGB), use_container_width=True)
-                st.caption("Candidate scoring and trajectory update.")
+                st.caption("Trajectory + HUD bounding.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -523,12 +544,12 @@ with tab_documentation:
             """
         )
 
-        st.markdown("##### 4. Candidate Scoring Metric")
+        st.markdown("##### 4. Motion Modeling (MOG2 Gaussian Mixture)")
         st.markdown(
             r"""
-            The tracker selects the candidate contour minimizing the multi-objective cost:
-            $$S = w_{\text{shape}} \cdot S_{\text{Hu}} + w_{\text{dist}} \cdot \frac{d_{\text{centroid}}}{d_{\max}} + w_{\text{feat}} \cdot \Delta_{\text{features}}$$
-            Default weights: $w_{\text{shape}} = 0.60$, $w_{\text{dist}} = 0.25$, $w_{\text{feat}} = 0.15$.
+            Each pixel is modeled as a mixture of $K$ Gaussian distributions ($K=3\dots5$):
+            $$P(X_t) = \sum_{i=1}^K \omega_{i,t} \cdot \eta(X_t, \mu_{i,t}, \Sigma_{i,t})$$
+            Pixels deviating from background distributions are classified as moving foreground.
             """
         )
 
@@ -536,19 +557,21 @@ with tab_documentation:
     st.markdown("##### System Architecture & Pipeline Flow")
     st.code(
         """
-Raw Video Input
+Universal Video Input (Any Object / Any Color)
   │
-  ├──► [Preprocessing] Gaussian Blur (Kernel: 5x5)
+  ├──► [Segmentation Engine]
+  │       ├── Mode A: MOG2 Background Modeling (Motion-based, Color-agnostic)
+  │       └── Mode B: HSV Thresholding (Color Presets & Auto-calibration)
   │
-  ├──► [Segmentation] HSV Thresholding ──► Morphological Open/Close
+  ├──► [Morphological Filtering] cv2.morphologyEx (Open -> Close)
   │
-  ├──► [Boundary Extraction] cv2.findContours ──► Area Filtering
+  ├──► [Contour Tracing] cv2.findContours -> Area & Scale Filtering
   │
-  ├──► [Shape Analysis] Spatial Moments (M00, M10, M01) + Hu Invariants (h1-h7)
+  ├──► [Dynamic Reference Generation] Extracts Moments & Hu Invariants from Target on Frame 1
   │
-  ├──► [Tracker Optimization] Multi-factor Cost Minimization (Shape + Distance)
+  ├──► [Kinematic Tracker] Velocity Extrapolation + Cost Minimization (Shape + Distance)
   │
-  └──► [Visualization & Export] Bounding Box, Centroid Trajectory, CSV Telemetry
+  └──► [Telemetry & Visualization] 2D Trajectory, Speed Curves, Video HUD, CSV Export
         """,
         language="text",
     )
